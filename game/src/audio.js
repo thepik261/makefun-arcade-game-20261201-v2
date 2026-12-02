@@ -100,6 +100,21 @@ export function createAudio() {
       setTimeout(() => tone(587, 0.1, 'triangle', 0.15), 100);
       setTimeout(() => tone(880, 0.16, 'triangle', 0.15), 200);
     },
+    waveClear() {
+      tone(523, 0.1, 'triangle', 0.15);
+      setTimeout(() => tone(659, 0.1, 'triangle', 0.15), 90);
+      setTimeout(() => tone(784, 0.1, 'triangle', 0.15), 180);
+      setTimeout(() => tone(1047, 0.2, 'triangle', 0.16), 270);
+    },
+    dash() {
+      tone(300, 0.16, 'sine', 0.14, 980);
+      noiseBurst(0.12, 0.08);
+    },
+    bomb() {
+      noiseBurst(0.5, 0.38);
+      tone(90, 0.5, 'sawtooth', 0.22, 32);
+      setTimeout(() => tone(660, 0.12, 'sine', 0.1, 990), 60);
+    },
     gameOver() {
       tone(392, 0.22, 'triangle', 0.16, 370);
       setTimeout(() => tone(311, 0.22, 'triangle', 0.16, 294), 200);

@@ -10,6 +10,8 @@ export function createInput(canvas) {
     clicked: false,
     startPressed: false,
     mutePressed: false,
+    dashPressed: false,
+    bombPressed: false,
   };
 
   const KEY_ACTIONS = {
@@ -31,6 +33,8 @@ export function createInput(canvas) {
       event.preventDefault();
     }
     if (event.code === 'KeyM') input.mutePressed = true;
+    if (event.code === 'ShiftLeft' || event.code === 'ShiftRight') input.dashPressed = true;
+    if (event.code === 'KeyB') input.bombPressed = true;
   }
 
   function onKeyUp(event) {
@@ -81,6 +85,19 @@ export function createInput(canvas) {
   input.takeMute = function takeMute() {
     const pressed = input.mutePressed;
     input.mutePressed = false;
+    return pressed;
+  };
+
+  // Dash (Shift) and bomb (B): edge-triggered, taken exactly once.
+  input.takeDash = function takeDash() {
+    const pressed = input.dashPressed;
+    input.dashPressed = false;
+    return pressed;
+  };
+
+  input.takeBomb = function takeBomb() {
+    const pressed = input.bombPressed;
+    input.bombPressed = false;
     return pressed;
   };
 

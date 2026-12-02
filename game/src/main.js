@@ -2,10 +2,10 @@
 // spawner, collisions and scoring. Wires the ship, shards, meteors,
 // particles, audio, input and rendering modules together.
 
-import { createShip, resetShip, updateShip, drawShip, shipIsShielded } from './ship.js';
+import { createShip, resetShip, updateShip, drawShip, shipIsShielded, startDash, shipIsDashing, dashReadiness } from './ship.js';
 import { spawnShard, updateShards, drawShard } from './shards.js';
-import { spawnMeteor, updateMeteors, drawMeteor } from './meteors.js';
-import { burst, addFloater, updateParticles, updateFloaters, drawParticles, drawFloaters } from './particles.js';
+import { spawnMeteor, updateMeteors, drawMeteor, splitMeteor } from './meteors.js';
+import { burst, addFloater, addShockwave, updateParticles, updateFloaters, updateShockwaves, drawParticles, drawFloaters, drawShockwaves } from './particles.js';
 import { createAudio } from './audio.js';
 import { createInput } from './input.js';
 import {
@@ -17,10 +17,17 @@ import {
   drawGameOverScreen,
 } from './render.js';
 
-const CATCHES_PER_WAVE = 12;
+const WAVE_CATCH_QUOTA = 10;
+const MAX_WAVES = 12;
 const MAX_COMBO = 8;
 const SHIELD_MS = 2000;
 const NEAR_MISS_POINTS = 5;
+const SHATTER_POINTS = 15;
+const BOMB_POINTS = 5;
+const WAVE_CLEAR_BONUS = 100;
+const START_BOMBS = 3;
+const MAX_BOMBS = 5;
+const INTERMISSION_MS = 2000;
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -37,15 +44,21 @@ const game = {
   wave: 1,
   combo: 1,
   catches: 0,
-  stats: { caught: 0, nearMisses: 0, hits: 0 },
+  waveCatches: 0,
+  bombs: START_BOMBS,
+  maxBombs: MAX_BOMBS,
+  dashReadiness: 1,
+  stats: { caught: 0, nearMisses: 0, hits: 0, maxCombo: 1, bombsUsed: 0 },
   deathReason: '',
   banner: null,
   bannerUntil: 0,
   shakeUntil: 0,
+  spawnPausedUntil: 0,
   shards: [],
   meteors: [],
   particles: [],
   floaters: [],
+  shockwaves: [],
   demoShards: [],
   shardTimer: 0,
   meteorTimer: 0,
@@ -80,20 +93,25 @@ function showBanner(text, sub, color, ms) {
   game.bannerUntil = performance.now() + ms;
 }
 
+function configWave() {
+  // Past wave 12 the wave-12 mix holds and the run goes endless.
+  return Math.min(game.wave, MAX_WAVES);
+}
+
 function shardFallSpeed() {
-  return 150 + game.wave * 20;
+  return 150 + configWave() * 20;
 }
 
 function meteorFallSpeed() {
-  return 180 + game.wave * 24;
+  return 180 + configWave() * 24;
 }
 
 function shardInterval() {
-  return Math.max(0.42, 0.95 - game.wave * 0.06);
+  return Math.max(0.42, 0.95 - configWave() * 0.06);
 }
 
 function meteorInterval() {
-  return Math.max(0.85, 2.0 - game.wave * 0.13);
+  return Math.max(0.55, 2.0 - configWave() * 0.13);
 }
 
 function startGame() {
@@ -103,12 +121,17 @@ function startGame() {
   game.wave = 1;
   game.combo = 1;
   game.catches = 0;
-  game.stats = { caught: 0, nearMisses: 0, hits: 0 };
+  game.waveCatches = 0;
+  game.bombs = START_BOMBS;
+  game.dashReadiness = 1;
+  game.stats = { caught: 0, nearMisses: 0, hits: 0, maxCombo: 1, bombsUsed: 0 };
   game.deathReason = '';
   game.shards = [];
   game.meteors = [];
   game.particles = [];
   game.floaters = [];
+  game.shockwaves = [];
+  game.spawnPausedUntil = 0;
   game.shardTimer = 0.4;
   game.meteorTimer = 1.4;
   resetShip(game.ship, game.width, game.height);
@@ -131,21 +154,60 @@ function announce(text) {
   if (statusLine) statusLine.textContent = text;
 }
 
+function raiseCombo() {
+  if (game.combo < MAX_COMBO) game.combo += 1;
+  if (game.combo > game.stats.maxCombo) game.stats.maxCombo = game.combo;
+}
+
+function waveClear(now) {
+  const cleared = game.wave;
+  game.wave += 1;
+  game.waveCatches = 0;
+  game.spawnPausedUntil = now + INTERMISSION_MS;
+  game.score += WAVE_CLEAR_BONUS;
+  if (game.bombs < game.maxBombs) game.bombs += 1;
+  audio.waveClear();
+  if (cleared >= MAX_WAVES) {
+    showBanner('ALL 12 WAVES CLEARED!', `Endless mode — bonus +${WAVE_CLEAR_BONUS}, +1 bomb`, '#ffd65a', 2200);
+  } else {
+    showBanner(`WAVE ${cleared} CLEAR!`, `Bonus +${WAVE_CLEAR_BONUS}  ·  +1 bomb  ·  Wave ${game.wave} incoming`, '#ffd65a', 2000);
+  }
+  announce(`Wave ${cleared} clear. Bonus ${WAVE_CLEAR_BONUS}, one extra bomb, wave ${game.wave} next.`);
+}
+
 function onShardCaught(shard) {
   const points = 10 * game.combo;
   game.score += points;
   game.catches += 1;
+  game.waveCatches += 1;
   game.stats.caught += 1;
   addFloater(game.floaters, shard.x, shard.y, `+${points}`, '#ffd65a');
   burst(game.particles, shard.x, shard.y, '#ffd65a', 14, 190);
   audio.catchShard(game.combo);
-  if (game.combo < MAX_COMBO) game.combo += 1;
-  const newWave = Math.floor(game.catches / CATCHES_PER_WAVE) + 1;
-  if (newWave > game.wave) {
-    game.wave = newWave;
-    audio.waveUp();
-    showBanner(`WAVE ${newWave}`, 'Faster falls — denser sky', '#ff9a3d', 1800);
+  raiseCombo();
+  if (game.waveCatches >= WAVE_CATCH_QUOTA) waveClear(performance.now());
+}
+
+function useBomb(now) {
+  if (game.bombs <= 0 || game.meteors.length === 0) return;
+  game.bombs -= 1;
+  game.stats.bombsUsed += 1;
+  const ship = game.ship;
+  const cx = ship.x + ship.width / 2;
+  const cy = ship.y + ship.height / 2;
+  addShockwave(game.shockwaves, cx, cy, '#8fd8ff', Math.max(game.width, game.height) * 0.75);
+  const cleared = game.meteors.length;
+  for (const meteor of game.meteors) {
+    burst(game.particles, meteor.x, meteor.y, '#ff7a3d', 12, 260);
+    burst(game.particles, meteor.x, meteor.y, '#8fd8ff', 8, 200);
   }
+  game.meteors = [];
+  const points = BOMB_POINTS * cleared;
+  game.score += points;
+  addFloater(game.floaters, cx, ship.y - 30, `BOMB! +${points}`, '#8fd8ff');
+  game.shakeUntil = now + 320;
+  audio.bomb();
+  announce(`Bomb! ${cleared} meteors cleared, +${points}. ${game.bombs} bombs left.`);
 }
 
 function onShardLost(shard) {
@@ -159,6 +221,7 @@ function onShardLost(shard) {
 function onMeteorHit(meteor) {
   game.lives -= 1;
   game.stats.hits += 1;
+  game.combo = 1;
   game.ship.shieldUntil = performance.now() + SHIELD_MS;
   game.shakeUntil = performance.now() + 420;
   burst(game.particles, meteor.x, meteor.y, '#ff7a3d', 26, 320);
@@ -187,17 +250,30 @@ function circleHitsRect(cx, cy, r, rect) {
 
 function updatePlaying(dt, now) {
   const ship = game.ship;
-  updateShip(ship, input, dt, game.width);
+  updateShip(ship, input, dt, game.width, now);
+  game.dashReadiness = dashReadiness(ship, now);
 
-  // Spawner: shards rain steadily, meteors join as waves climb.
+  // Dash: Shift for a burst (briefly invulnerable); dashing through a
+  // meteor shatters it — a splitter breaks into two small fast rocks.
+  if (input.takeDash()) {
+    if (startDash(ship, now)) {
+      audio.dash();
+      burst(game.particles, ship.x + ship.width / 2, ship.y + ship.height, '#78f0ff', 10, 220);
+    }
+  }
+  if (input.takeBomb()) useBomb(now);
+
+  // Spawner: shards rain steadily, meteors join as waves climb. Paused
+  // briefly between waves so the banner can breathe.
+  const paused = now < game.spawnPausedUntil;
   game.shardTimer -= dt;
-  if (game.shardTimer <= 0) {
+  if (game.shardTimer <= 0 && !paused) {
     spawnShard(game.shards, game.width, shardFallSpeed());
     game.shardTimer = shardInterval() * (0.75 + Math.random() * 0.5);
   }
   game.meteorTimer -= dt;
-  if (game.meteorTimer <= 0) {
-    spawnMeteor(game.meteors, game.width, meteorFallSpeed());
+  if (game.meteorTimer <= 0 && !paused) {
+    spawnMeteor(game.meteors, game.width, meteorFallSpeed(), game.wave);
     game.meteorTimer = meteorInterval() * (0.8 + Math.random() * 0.4);
   }
 
@@ -205,6 +281,7 @@ function updatePlaying(dt, now) {
   updateMeteors(game.meteors, dt);
   updateParticles(game.particles, dt);
   updateFloaters(game.floaters, dt);
+  updateShockwaves(game.shockwaves, dt);
 
   const rect = shipRect();
   const shipCenterX = ship.x + ship.width / 2;
@@ -221,21 +298,38 @@ function updatePlaying(dt, now) {
     }
   }
 
-  // Meteors: a hit costs a life; a close pass pays a near-miss bonus.
+  // Meteors: dashing through one shatters it; a hit costs a life; a close
+  // pass pays a near-miss bonus and raises the combo.
+  const dashing = shipIsDashing(ship, now);
   for (let i = game.meteors.length - 1; i >= 0; i--) {
     const meteor = game.meteors[i];
+    // Split kids get a short grace before they can collide.
+    if (meteor.spawnGraceUntil && now < meteor.spawnGraceUntil) continue;
     if (circleHitsRect(meteor.x, meteor.y, meteor.radius - 2, rect)) {
       game.meteors.splice(i, 1);
-      if (!shipIsShielded(ship, now)) onMeteorHit(meteor);
+      if (dashing) {
+        const points = SHATTER_POINTS * game.combo;
+        game.score += points;
+        addFloater(game.floaters, meteor.x, meteor.y, `SHATTER +${points}`, '#78f0ff');
+        burst(game.particles, meteor.x, meteor.y, '#ff9a3d', 22, 300);
+        audio.catchShard(game.combo);
+        if (meteor.type === 'splitter') {
+          game.meteors.push(...splitMeteor(meteor));
+        }
+      } else if (!shipIsShielded(ship, now)) {
+        onMeteorHit(meteor);
+      }
       continue;
     }
     if (!meteor.nearMissScored && meteor.y - meteor.radius > rect.bottom) {
       meteor.nearMissScored = true;
       if (Math.abs(meteor.x - shipCenterX) < 120) {
-        game.score += NEAR_MISS_POINTS;
+        const points = NEAR_MISS_POINTS * game.combo;
+        game.score += points;
         game.stats.nearMisses += 1;
-        addFloater(game.floaters, meteor.x, rect.top - 8, `NEAR MISS +${NEAR_MISS_POINTS}`, '#8fd8ff');
+        addFloater(game.floaters, meteor.x, rect.top - 8, `NEAR MISS +${points}`, '#8fd8ff');
         audio.nearMiss();
+        raiseCombo();
       }
     }
     if (meteor.y - meteor.radius > game.height + 30) {
@@ -276,6 +370,7 @@ function render(now) {
     for (const meteor of game.meteors) drawMeteor(ctx, meteor);
     drawShip(ctx, game.ship, now, game.time);
     drawParticles(ctx, game.particles);
+    drawShockwaves(ctx, game.shockwaves);
     drawFloaters(ctx, game.floaters);
     drawHud(ctx, game, game.width);
     drawBanner(ctx, game.banner, game.width, game.height);
@@ -327,8 +422,13 @@ window.__starSalvage = {
       wave: game.wave,
       combo: game.combo,
       catches: game.catches,
+      waveCatches: game.waveCatches,
+      bombs: game.bombs,
+      dashReady: dashReadiness(game.ship, performance.now()),
+      dashing: shipIsDashing(game.ship, performance.now()),
       shards: game.shards.length,
       meteors: game.meteors.length,
+      meteorTypes: game.meteors.map((m) => m.type),
       best: game.best,
       stats: { ...game.stats },
       shipX: game.ship.x,
@@ -352,6 +452,7 @@ window.__starSalvage = {
     const ship = game.ship;
     game.meteors.push({
       kind: 'meteor',
+      type: 'normal',
       x: ship.x + ship.width / 2,
       y: ship.y - 120,
       radius: 22,
@@ -362,10 +463,64 @@ window.__starSalvage = {
       craters: [{ dx: 0, dy: 0, r: 5 }],
       nearMissScored: false,
       trail: [],
+      zigPhase: 0,
+      zigAmp: 110,
+      zigFreq: 2.5,
     });
   },
+  debugSpawnMeteorOfType(type, yOffset) {
+    const ship = game.ship;
+    const radius = type === 'splitter' ? 27 : type === 'fast' ? 12 : 20;
+    game.meteors.push({
+      kind: 'meteor',
+      type,
+      x: ship.x + ship.width / 2,
+      y: ship.y - (yOffset || 120),
+      radius,
+      fallSpeed: type === 'fast' ? 480 : 320,
+      spin: 0,
+      spinSpeed: 1,
+      drift: 0,
+      craters: [{ dx: 0, dy: 0, r: 5 }],
+      nearMissScored: false,
+      trail: [],
+      zigPhase: 0,
+      zigAmp: 110,
+      zigFreq: 2.5,
+    });
+  },
+  debugSpawnMeteorOffset(dx) {
+    const ship = game.ship;
+    game.meteors.push({
+      kind: 'meteor',
+      type: 'normal',
+      x: ship.x + ship.width / 2 + (dx || 0),
+      y: ship.y - 120,
+      radius: 22,
+      fallSpeed: 320,
+      spin: 0,
+      spinSpeed: 1,
+      drift: 0,
+      craters: [{ dx: 0, dy: 0, r: 5 }],
+      nearMissScored: false,
+      trail: [],
+      zigPhase: 0,
+      zigAmp: 110,
+      zigFreq: 2.5,
+    });
+  },
+  debugTriggerDash() {
+    return startDash(game.ship, performance.now());
+  },
+  debugUseBomb() {
+    useBomb(performance.now());
+  },
+  debugSetBombs(n) {
+    game.bombs = n;
+  },
   debugSetWave(wave) {
-    game.catches = (wave - 1) * CATCHES_PER_WAVE;
+    game.catches = (wave - 1) * WAVE_CATCH_QUOTA;
+    game.waveCatches = 0;
     game.wave = wave;
   },
   debugSetScore(score) {

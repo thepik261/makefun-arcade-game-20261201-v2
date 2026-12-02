@@ -2,6 +2,10 @@
 // One job: hold the tug's position, move it from keyboard or mouse input,
 // and draw it (hull, cabin, salvage claw, engine flame, shield blink).
 
+const DASH_MS = 180;
+const DASH_COOLDOWN_MS = 1600;
+const DASH_SPEED_MULT = 2.6;
+
 export function createShip(playWidth, playHeight) {
   return {
     width: 92,
@@ -10,6 +14,8 @@ export function createShip(playWidth, playHeight) {
     y: playHeight - 96,
     speed: 560,
     shieldUntil: 0,
+    dashUntil: 0,
+    dashCooldownUntil: 0,
     flamePhase: 0,
   };
 }
@@ -18,19 +24,42 @@ export function resetShip(ship, playWidth, playHeight) {
   ship.x = playWidth / 2 - ship.width / 2;
   ship.y = playHeight - 96;
   ship.shieldUntil = 0;
+  ship.dashUntil = 0;
+  ship.dashCooldownUntil = 0;
 }
 
-export function updateShip(ship, input, dt, playWidth) {
+// Dash: a short speed burst with brief invulnerability. Returns false while
+// the cooldown is still running.
+export function startDash(ship, now) {
+  if (now < ship.dashCooldownUntil) return false;
+  ship.dashUntil = now + DASH_MS;
+  ship.dashCooldownUntil = now + DASH_COOLDOWN_MS;
+  return true;
+}
+
+export function shipIsDashing(ship, now) {
+  return now < ship.dashUntil;
+}
+
+// 0..1 readiness of the dash: 1 means ready to dash again.
+export function dashReadiness(ship, now) {
+  if (now >= ship.dashCooldownUntil) return 1;
+  const span = DASH_COOLDOWN_MS - DASH_MS;
+  return Math.max(0, Math.min(1, (now - ship.dashUntil) / span));
+}
+
+export function updateShip(ship, input, dt, playWidth, now) {
   let direction = 0;
   if (input.left) direction -= 1;
   if (input.right) direction += 1;
+  const speed = ship.speed * (shipIsDashing(ship, now) ? DASH_SPEED_MULT : 1);
   if (direction !== 0) {
-    ship.x += direction * ship.speed * dt;
+    ship.x += direction * speed * dt;
   } else if (input.mouseX !== null) {
     // Mouse steering: ease toward the pointer, same frame, no lag.
     const target = input.mouseX - ship.width / 2;
     const diff = target - ship.x;
-    const step = ship.speed * 1.6 * dt;
+    const step = speed * 1.6 * dt;
     ship.x += Math.max(-step, Math.min(step, diff));
   }
   if (ship.x < 8) ship.x = 8;
@@ -39,7 +68,8 @@ export function updateShip(ship, input, dt, playWidth) {
 }
 
 export function shipIsShielded(ship, now) {
-  return now < ship.shieldUntil;
+  // The post-hit shield and the dash both grant brief invulnerability.
+  return now < ship.shieldUntil || shipIsDashing(ship, now);
 }
 
 export function drawShip(ctx, ship, now, time) {
@@ -48,8 +78,9 @@ export function drawShip(ctx, ship, now, time) {
   const cx = ship.x + ship.width / 2;
   const cy = ship.y + ship.height / 2;
 
-  // Engine flame.
-  const flicker = 14 + Math.sin(time * 31 + ship.flamePhase * 9) * 5;
+  // Engine flame: longer and brighter while dashing.
+  const dashing = shipIsDashing(ship, now);
+  const flicker = (14 + Math.sin(time * 31 + ship.flamePhase * 9) * 5) * (dashing ? 2.1 : 1);
   ctx.save();
   ctx.globalAlpha = 0.9;
   ctx.fillStyle = '#ff9a3d';
@@ -102,11 +133,11 @@ export function drawShip(ctx, ship, now, time) {
   ctx.stroke();
   ctx.restore();
 
-  // Shield ring while protected.
+  // Shield ring while protected; cyan dash ring while dashing.
   if (shipIsShielded(ship, now)) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(120, 220, 255, 0.8)';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = dashing ? 'rgba(120, 240, 255, 0.95)' : 'rgba(120, 220, 255, 0.8)';
+    ctx.lineWidth = dashing ? 4 : 3;
     ctx.beginPath();
     ctx.arc(cx, cy, 58, 0, Math.PI * 2);
     ctx.stroke();
